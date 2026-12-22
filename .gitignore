@@ -1,0 +1,31 @@
+# --- secrets: NEVER commit Looperman session cookies / passwords ---
+.env
+.env.*
+!.env.example
+*.cookie
+*.cookies
+looperman_cookies.json
+cookies.json
+~/.config/loopcloud/
+# --- local library / downloads (user audio, may be large) ---
+library/
+downloads/
+*.wav
+*.mp3
+# --- python ---
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+# --- plugin build ---
+plugin/build/
+plugin/build-*/
+vst3sdk/
+# --- IDE / OS ---
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

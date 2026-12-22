@@ -1,0 +1,104 @@
+name: CI
+
+# Checks only — never publishes. A GitHub Release is created by
+# release.yml when a v*.*.* tag is pushed (after the PR is merged).
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    name: Python bridge tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run unit tests
+        run: python -m unittest discover -s bridge/tests -v
+      - name: Syntax-check the bridge
+        run: python -m compileall -q bridge/loopcloud_bridge
+
+  wavreader-test:
+    name: WAV decoder test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate WAV fixtures and run the decoder test
+        run: |
+          python3 - <<'PY'
+          import struct, wave, os
+          os.makedirs('/tmp/wavtest', exist_ok=True)
+          def write_wav(path, frames, channels, sampwidth, fmt):
+              w = wave.open(path, 'wb'); w.setnchannels(channels)
+              w.setsampwidth(sampwidth); w.setframerate(44100)
+              raw = b''.join(struct.pack('<h' if fmt == 'h' else '<f', v) for f in frames for v in f)
+              w.writeframes(raw); w.close()
+          write_wav('/tmp/wavtest/s16.wav', [(16384, -16384)]*200, 2, 2, 'h')
+          def wav24(path, frames):
+              data = b''.join(struct.pack('<i', v)[0:3] for f in frames for v in f)
+              fmt = struct.pack('<HHIIHH', 1, 2, 44100, 44100*6, 6, 24)
+              open(path,'wb').write(b'RIFF' + struct.pack('<I', 4 + (8+len(fmt)) + (8+len(data))) + b'WAVEfmt ' + struct.pack('<I', len(fmt)) + fmt + b'data' + struct.pack('<I', len(data)) + data)
+          wav24('/tmp/wavtest/s24.wav', [(2097152, -2097152)]*10)
+          def wavf32(path, frames):
+              data = b''.join(struct.pack('<f', v) for f in frames for v in f)
+              fmt = struct.pack('<HHIIHH', 3, 2, 44100, 44100*8, 8, 32)
+              open(path,'wb').write(b'RIFF' + struct.pack('<I', 4 + (8+len(fmt)) + (8+len(data))) + b'WAVEfmt ' + struct.pack('<I', len(fmt)) + fmt + b'data' + struct.pack('<I', len(data)) + data)
+          wavf32('/tmp/wavtest/f32.wav', [(0.75, -0.75)]*10)
+          write_wav('/tmp/wavtest/mono.wav', [(16384,)]*100, 1, 2, 'h')
+          open('/tmp/wavtest/bad.wav','wb').write(b'NOT A WAV AT ALL')
+          PY
+          g++ -std=c++17 -I plugin/source plugin/tests/test_wavreader.cpp plugin/source/wavreader.cpp -o /tmp/test_wavreader
+          /tmp/test_wavreader /tmp/wavtest/s16.wav /tmp/wavtest/s24.wav /tmp/wavtest/f32.wav /tmp/wavtest/mono.wav /tmp/wavtest/bad.wav
+
+  plugin-linux:
+    name: VST3 build + validator (Linux, VSTGUI)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install VSTGUI system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxcb1-dev libxcb-util0-dev libxcb-cursor-dev \
+            libxcb-keysyms1-dev libxcb-xkb-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libglib2.0-dev libcairo2-dev \
+            libpango1.0-dev libfontconfig1-dev libfreetype6-dev pkg-config ninja-build
+      - name: Configure and build
+        run: |
+          cmake -S plugin -B plugin/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLOOPCLOUD_ENABLE_VSTGUI=ON
+          cmake --build plugin/build -j"$(nproc)"
+      - name: Validate with the Steinberg validator
+        run: plugin/build/bin/Release/validator plugin/build/VST3/Release/loopercloud.vst3
+
+  plugin-windows:
+    name: VST3 build + validator (Windows, VSTGUI)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release -DLOOPCLOUD_ENABLE_VSTGUI=ON
+          cmake --build plugin/build --config Release -j
+      - name: Validate with the Steinberg validator
+        shell: pwsh
+        run: |
+          $validator = Get-ChildItem -Recurse plugin/build -Filter validator.exe | Select-Object -First 1
+          $bundle = Get-ChildItem -Recurse plugin/build -Filter loopercloud.vst3 -Directory | Select-Object -First 1
+          & $validator.FullName $bundle.FullName
+
+  plugin-macos:
+    name: VST3 build (macOS, VSTGUI)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        run: |
+          cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release -DLOOPCLOUD_ENABLE_VSTGUI=ON
+          cmake --build plugin/build -j"$(sysctl -n hw.ncpu)"

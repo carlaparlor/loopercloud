@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LoopCloud — Looperman browser</title>
+<style>
+  :root { color-scheme: dark; --bg:#12151c; --panel:#1b2130; --line:#2c3548; --text:#e8ecf4; --muted:#9aa7bd; --accent:#ffb300; --accent2:#35c46a; --danger:#ff5d5d; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { padding: 18px 22px 10px; border-bottom:1px solid var(--line); display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:22px; } header h1 span { color:var(--accent); }
+  header .sub { color:var(--muted); font-size:13px; }
+  #status { margin-left:auto; font-size:13px; color:var(--muted); }
+  #status b.ok { color:var(--accent2); } #status b.bad { color:var(--danger); }
+  main { padding: 16px 22px 40px; max-width: 1180px; margin: 0 auto; }
+  form { display:flex; gap:10px; flex-wrap:wrap; align-items:end; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  label { display:flex; flex-direction:column; gap:5px; font-size:12px; color:var(--muted); }
+  input, select { background:#0e1219; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:14px; }
+  input[type=search] { min-width: 260px; }
+  button { cursor:pointer; border:1px solid var(--line); border-radius:8px; background:#242e44; color:var(--text); padding:9px 14px; font-size:14px; }
+  button.primary { background:var(--accent); color:#1a1400; border-color:var(--accent); font-weight:600; }
+  button.dl { background:#123b22; border-color:#1f5c36; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  h2 { font-size:16px; margin:26px 0 10px; }
+  .meta { color:var(--muted); font-size:13px; }
+  .cards { display:grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap:12px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; }
+  .card h3 { margin:0 0 6px; font-size:15px; line-height:1.3; }
+  .card .by { color:var(--muted); font-size:13px; margin-bottom:8px; }
+  .card audio { width:100%; height:32px; margin:6px 0; }
+  .tags { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0; }
+  .tags span { font-size:12px; background:#0e1219; border:1px solid var(--line); border-radius:999px; padding:3px 9px; color:var(--muted); }
+  .row { display:flex; gap:8px; align-items:center; }
+  .badge { font-size:11px; font-weight:700; letter-spacing:.04em; padding:3px 8px; border-radius:999px; background:#123b22; color:#7ee2a8; }
+  .badge.online { background:#242e44; color:#b9c4d8; }
+  #notice { display:none; margin-top:14px; padding:11px 14px; border-radius:10px; border:1px solid var(--line); background:var(--panel); }
+  #notice.err { border-color:#6b2a2a; background:#2a1616; }
+  .pager { display:flex; gap:10px; align-items:center; margin-top:14px; }
+  footer { color:var(--muted); font-size:12px; padding: 0 22px 30px; max-width:1180px; margin:0 auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Loop<span>Cloud</span></h1>
+  <span class="sub">Looperman free loops &amp; acapellas — straight into your library folder, then into the DAW.</span>
+  <span id="status">checking…</span>
+</header>
+<main>
+  <form id="searchForm">
+    <label>Search<input type="search" id="q" placeholder="e.g. boom bap drums, piano, phonk…" autocomplete="off"></label>
+    <label>Type
+      <select id="kind"><option value="loops">Loops (WAV)</option><option value="acapellas">Acapellas (MP3)</option></select>
+    </label>
+    <label>Genre<select id="genre"><option value="">Any genre</option></select></label>
+    <label>BPM<input id="bpm" type="number" min="40" max="240" placeholder="exact"></label>
+    <label>Key
+      <select id="key"><option value="">Any key</option></select>
+    </label>
+    <button class="primary" type="submit">Search Looperman</button>
+  </form>
+
+  <div id="notice" role="status"></div>
+
+  <h2>Results <span class="meta" id="resultMeta"></span></h2>
+  <div class="cards" id="results"></div>
+  <div class="pager">
+    <button id="prevPage" disabled>← Prev</button>
+    <span class="meta" id="pageLabel"></span>
+    <button id="nextPage" disabled>Next →</button>
+  </div>
+
+  <h2>Your library <span class="meta" id="libraryMeta"></span></h2>
+  <p class="meta">Files here are what the LooperCloud VST3 plays. Open the plugin in your DAW and press <b>Refresh Library</b> — the list in the plugin follows this folder.</p>
+  <div class="cards" id="library"></div>
+</main>
+<footer>
+  Unofficial, personal-use tool. Downloads use your own Looperman account and its daily quota —
+  one download at a time, never bulk-grabbing. Loops are royalty-free under Looperman's terms.
+  WAV loops play in the VST3; acapellas download as MP3 for dragging into your DAW.
+</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+let currentPage = 1, lastKind = "loops", busy = false;
+
+function notice(text, err) {
+  const n = $("notice"); n.style.display = text ? "block" : "none";
+  n.className = err ? "err" : ""; n.textContent = text || "";
+}
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+function tagsHTML(item) {
+  const parts = [];
+  if (item.bpm) parts.push(item.bpm + " BPM");
+  if (item.key) parts.push("Key " + item.key);
+  if (item.genre) parts.push(item.genre);
+  if (item.category) parts.push(item.category);
+  if (item.time_signature) parts.push(item.time_signature);
+  if (item.duration_seconds) parts.push(item.duration_seconds + "s");
+  return parts.map(t => `<span>${t}</span>`).join("");
+}
+function cardHTML(item, inLibrary) {
+  const preview = item.preview_url ? `<audio controls preload="none" src="/api/preview/${item.kind}/${item.id}"></audio>` : "";
+  const badge = inLibrary
+    ? `<span class="badge">● IN LIBRARY</span>`
+    : `<span class="badge online">ON LOOPERMAN</span>`;
+  return `<div class="card">
+    <h3>${escapeHTML(item.title || "Untitled")}</h3>
+    <div class="by">by ${escapeHTML(item.author || "unknown")} · <a href="${item.url || "#"}" target="_blank" rel="noopener">view on Looperman</a></div>
+    <div class="tags">${tagsHTML(item)}</div>
+    ${preview}
+    <div class="row">${badge}
+      ${inLibrary ? `<span class="meta">${escapeHTML(item.cached_file || "")}</span>`
+                  : `<button class="dl" data-dl="${item.kind}:${item.id}">⬇ Download to library</button>`}
+    </div>
+  </div>`;
+}
+function escapeHTML(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+async function refreshStatus() {
+  try {
+    const h = await api("/api/health");
+    $("status").innerHTML = h.logged_in
+      ? `Logged in as <b class="ok">${escapeHTML(h.username || "member")}</b> · ${h.library_count} files in library`
+      : `Not logged in — <b class="bad">WAV downloads need a session</b> · previews still work`;
+  } catch (e) { $("status").textContent = "Bridge unreachable: " + e.message; }
+}
+async function loadLibrary() {
+  try {
+    const data = await api("/api/library");
+    $("libraryMeta").textContent = `— ${data.items.length} files in ${data.library_dir}`;
+    $("library").innerHTML = data.items.length
+      ? data.items.map(i => cardHTML({...i, cached: true, cached_file: i.file}, true)).join("")
+      : `<p class="meta">Nothing downloaded yet. Search above and hit Download.</p>`;
+  } catch (e) { $("libraryMeta").textContent = "library unavailable"; }
+}
+async function doSearch(page) {
+  currentPage = page;
+  notice("");
+  try {
+    const params = new URLSearchParams({
+      kind: $("kind").value, page: String(page),
+      q: $("q").value.trim(), genre: $("genre").value,
+      bpm: $("bpm").value, key: $("key").value,
+    });
+    const data = await api("/api/search?" + params);
+    lastKind = data.kind;
+    $("resultMeta").textContent = data.pagination && data.pagination.total
+      ? `— ${data.pagination.from}–${data.pagination.to} of ${data.pagination.total}${data.pagination.total_capped ? " (Looperman caps the count at 5,000)" : ""}`
+      : `— ${data.items.length} results`;
+    $("results").innerHTML = data.items.length
+      ? data.items.map(i => cardHTML(i, i.cached)).join("")
+      : `<p class="meta">No results. Try a keyword instead of a strict genre/BPM combo.</p>`;
+    $("prevPage").disabled = page <= 1;
+    $("nextPage").disabled = !data.items.length || (data.pagination.total && data.pagination.to >= data.pagination.total);
+    $("pageLabel").textContent = "Page " + page;
+  } catch (e) { notice("Search failed: " + e.message, true); }
+}
+async function download(kind, id, button) {
+  if (busy) return;
+  busy = true; button.disabled = true; button.textContent = "Downloading… (one at a time)";
+  notice("Downloading " + kind + " #" + id + " … this spends one Looperman download credit.");
+  try {
+    const data = await api("/api/download", {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({kind, id})});
+    notice(data.cached ? "Already in your library." : "Saved to your library: " + (data.item.file || id) + " — open the VST3 and press Refresh Library.");
+    await refreshStatus(); await loadLibrary(); await doSearch(currentPage);
+  } catch (e) { notice("Download failed: " + e.message + (String(e.message).includes("429") || /quota|throttl/i.test(e.message) ? " Wait and try again later — do not hammer it." : ""), true); }
+  busy = false; button.disabled = false; button.textContent = "⬇ Download to library";
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-dl]");
+  if (b) { const [kind, id] = b.dataset.dl.split(":"); download(kind, id, b); }
+});
+$("searchForm").addEventListener("submit", e => { e.preventDefault(); doSearch(1); });
+$("prevPage").onclick = () => doSearch(Math.max(1, currentPage - 1));
+$("nextPage").onclick = () => doSearch(currentPage + 1);
+$("q").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); doSearch(1); } });
+// Populate genre/key selects from the filter vocabularies via a small lookup.
+(async () => {
+  try {
+    const r = await fetch("/api/filters"); if (!r.ok) return;
+    const f = await r.json();
+    for (const [id, label] of Object.entries(f.genres)) $("genre").insertAdjacentHTML("beforeend", `<option value="${id}">${label}</option>`);
+    for (const [id, label] of Object.entries(f.keys)) $("key").insertAdjacentHTML("beforeend", `<option value="${id}">${label}</option>`);
+  } catch {}
+  await refreshStatus(); await loadLibrary();
+})();
+</script>
+</body>
+</html>
