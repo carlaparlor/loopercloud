@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loopcloud-bridge"
+version = "1.0.0"
+description = "Looperman search/download bridge for the LooperCloud VST3"
+readme = "../README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []  # stdlib only, by design
+
+[project.scripts]
+loopcloud = "loopcloud_bridge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["loopcloud_bridge*"]

@@ -1,0 +1,162 @@
+name: Release
+
+# Publishing happens ONLY here: push a version tag after merging the PR,
+# e.g.  git tag v1.0.0 && git push origin v1.0.0
+# (or run this workflow manually with a version input).
+# PRs run ci.yml and never publish anything.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.0) — creates tag v<version>"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows — VST3 + LoopCloudBridge.exe
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $v = "${{ inputs.version }}"
+          } else {
+            $v = "${{ github.ref_name }}" -replace '^v', ''
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Configure and build the VST3 (with editor)
+        shell: pwsh
+        run: |
+          cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release -DLOOPCLOUD_ENABLE_VSTGUI=ON
+          cmake --build plugin/build --config Release -j
+      - name: Validate with the Steinberg validator
+        shell: pwsh
+        run: |
+          $validator = Get-ChildItem -Recurse plugin/build -Filter validator.exe | Select-Object -First 1
+          $bundle = Get-ChildItem -Recurse plugin/build -Filter loopercloud.vst3 -Directory | Select-Object -First 1
+          & $validator.FullName $bundle.FullName
+          if ($LASTEXITCODE -ne 0) { throw "Validator failed" }
+      - name: Build LoopCloudBridge.exe (PyInstaller)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+          Push-Location bridge
+          pyinstaller --noconfirm --clean LoopCloudBridge.spec
+          Pop-Location
+      - name: Package Windows artifacts
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          $bundle = Get-ChildItem -Recurse plugin/build -Filter loopercloud.vst3 -Directory | Select-Object -First 1
+          Compress-Archive -Path $bundle.FullName -DestinationPath "dist/LooperCloud-v$v-windows.zip"
+          Copy-Item bridge/dist/LoopCloudBridge.exe "dist/LoopCloudBridge-$v-windows-x64.exe"
+          Get-ChildItem dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  build-linux:
+    name: Linux — VST3
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install VSTGUI system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxcb1-dev libxcb-util0-dev libxcb-cursor-dev \
+            libxcb-keysyms1-dev libxcb-xkb-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libglib2.0-dev libcairo2-dev \
+            libpango1.0-dev libfontconfig1-dev libfreetype6-dev pkg-config ninja-build
+      - name: Resolve version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then echo "VERSION=${{ inputs.version }}" >> $GITHUB_ENV; else echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV; fi
+      - name: Configure, build and validate
+        run: |
+          cmake -S plugin -B plugin/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLOOPCLOUD_ENABLE_VSTGUI=ON
+          cmake --build plugin/build -j"$(nproc)"
+          plugin/build/bin/Release/validator plugin/build/VST3/Release/loopercloud.vst3
+      - name: Package Linux artifact
+        run: |
+          mkdir -p dist
+          (cd plugin/build/VST3/Release && zip -r "$GITHUB_WORKSPACE/dist/LooperCloud-$VERSION-linux-x86_64.zip" loopercloud.vst3)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  build-macos:
+    name: macOS — VST3
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then echo "VERSION=${{ inputs.version }}" >> $GITHUB_ENV; else echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV; fi
+      - name: Configure, build and package
+        run: |
+          cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release -DLOOPCLOUD_ENABLE_VSTGUI=ON
+          cmake --build plugin/build -j"$(sysctl -n hw.ncpu)"
+          mkdir -p dist
+          (cd plugin/build/VST3/Release && zip -r "$GITHUB_WORKSPACE/dist/LooperCloud-$VERSION-macos.zip" loopercloud.vst3)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create / update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build-windows.outputs.version }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="v${VERSION}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          gh release create "$TAG" --title "LooperCloud $TAG" \
+            --notes "$(cat <<EOF
+          ## LooperCloud $TAG
+
+          Free Looperman loops, straight from your DAW.
+
+          ### Windows (recommended)
+          1. Install **LoopCloudBridge-$VERSION-windows-x64.exe** — double-click it once; it opens the browser UI.
+          2. Extract **LooperCloud-*-windows.zip** into `C:\Program Files\Common Files\VST3\`.
+          3. Open your DAW, add **LooperCloud** to a track, press **Refresh Library**, double-click a loop.
+
+          The bridge reads your own Looperman session — set `LOOP_SESSION` / `LOOP_CSRF` from your browser, or log in with `LOOPERMAN_EMAIL` / `LOOPERMAN_PASSWORD` (see README). Downloads use your own account and its daily quota.
+
+          ### Linux / macOS
+          Extract the VST3 zip into your VST3 folder and start the bridge with `python -m loopcloud_bridge serve` (see README).
+          EOF
+          )" dist/* || gh release upload "$TAG" dist/* --clobber
